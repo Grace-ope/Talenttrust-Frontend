@@ -1,3 +1,4 @@
+import type { Dispute, EscrowContract, Milestone, Reputation, Review, ReviewList, Stats } from './api';
 import type {
   ContractRevision,
   ContractRevisionChange,
@@ -328,6 +329,99 @@ export function parseStats(raw: unknown, path = 'data'): ParseResult<Stats> {
       totalReleased: totalReleased.data,
     },
   };
+}
+
+export function parseReview(raw: unknown, path = 'review'): ParseResult<Review> {
+  if (!isRecord(raw)) return fail(path, 'expected object');
+  const rating = finiteNumber(raw.rating, `${path}.rating`);
+  if (!rating.ok) return rating;
+
+  const out: Review = { rating: rating.data };
+
+  if (raw.id !== undefined && raw.id !== null) {
+    if (typeof raw.id === 'string' || (typeof raw.id === 'number' && Number.isFinite(raw.id))) {
+      out.id = raw.id;
+    } else {
+      return fail(`${path}.id`, `expected string or finite number, got ${typeof raw.id}`);
+    }
+  }
+
+  const rawContractId = raw.contractId ?? raw.contract_id;
+  if (rawContractId !== undefined && rawContractId !== null) {
+    const cid = finiteNumber(rawContractId, `${path}.contractId`);
+    if (!cid.ok) return cid;
+    out.contractId = cid.data;
+  }
+
+  const rawReviewer = raw.reviewer ?? raw.client ?? raw.from;
+  if (rawReviewer !== undefined && rawReviewer !== null) {
+    const rev = str(rawReviewer, `${path}.reviewer`);
+    if (!rev.ok) return rev;
+    out.reviewer = rev.data;
+  }
+
+  const rawComment = raw.comment ?? raw.text ?? raw.body;
+  if (rawComment !== undefined) {
+    if (rawComment === null) {
+      out.comment = null;
+    } else {
+      const c = str(rawComment, `${path}.comment`);
+      if (!c.ok) return c;
+      out.comment = c.data;
+    }
+  }
+
+  const rawCreatedAt = raw.createdAt ?? raw.created_at;
+  if (rawCreatedAt !== undefined && rawCreatedAt !== null) {
+    const dt = str(rawCreatedAt, `${path}.createdAt`);
+    if (!dt.ok) return dt;
+    out.createdAt = dt.data;
+  }
+
+  return { ok: true, data: out };
+}
+
+export function parseReviewList(raw: unknown, path = 'data'): ParseResult<ReviewList> {
+  let itemsRaw: unknown;
+  let nextCursorRaw: unknown = null;
+
+  if (Array.isArray(raw)) {
+    itemsRaw = raw;
+  } else if (isRecord(raw)) {
+    if (Array.isArray(raw.reviews)) {
+      itemsRaw = raw.reviews;
+      nextCursorRaw = raw.nextCursor ?? raw.next_cursor ?? null;
+    } else if (Array.isArray(raw.items)) {
+      itemsRaw = raw.items;
+      nextCursorRaw = raw.nextCursor ?? raw.next_cursor ?? null;
+    } else if (Array.isArray(raw.data)) {
+      itemsRaw = raw.data;
+      nextCursorRaw = raw.nextCursor ?? raw.next_cursor ?? null;
+    } else if (isRecord(raw.data)) {
+      return parseReviewList(raw.data, `${path}.data`);
+    } else {
+      return fail(path, 'expected review list array or object with reviews');
+    }
+  } else {
+    return fail(path, 'expected array or object');
+  }
+
+  let nextCursor: string | null = null;
+  if (nextCursorRaw !== undefined && nextCursorRaw !== null) {
+    if (typeof nextCursorRaw !== 'string') {
+      return fail(`${path}.nextCursor`, `expected string or null, got ${typeof nextCursorRaw}`);
+    }
+    nextCursor = nextCursorRaw.length > 0 ? nextCursorRaw : null;
+  }
+
+  const reviews: Review[] = [];
+  for (let i = 0; i < (itemsRaw as unknown[]).length; i++) {
+    const r = parseReview((itemsRaw as unknown[])[i], `${path}.reviews[${i}]`);
+    if (!r.ok) return r;
+    reviews.push(r.data);
+  }
+
+  return { ok: true, data: { reviews, nextCursor } };
 }
 
 /** Prefer unwrapping `{ data: T }` then parse `T`. */

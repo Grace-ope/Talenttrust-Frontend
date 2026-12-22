@@ -1,6 +1,7 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { api, Reputation } from '@/lib/api';
 import { OnChainReputation, readOnChainReputation, readOnChainClientReputation } from '@/lib/stellar/reputation';
@@ -48,6 +49,7 @@ export function ReputationLookup() {
   const searchParams = useSearchParams();
 
   const [address, setAddress] = useState('');
+  const [lookedUpAddress, setLookedUpAddress] = useState<string | null>(null);
   const [addressError, setAddressError] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>([]);
 
@@ -131,6 +133,7 @@ export function ReputationLookup() {
 
       const value = validation.value;
       setAddress(value);
+      setLookedUpAddress(value);
       syncUrl(value);
 
       const { controller, seq } = beginRequest();
@@ -321,6 +324,13 @@ export function ReputationLookup() {
               <strong>The values differ.</strong> The TalentTrust API is a demo mirror &mdash; its data lives in memory
               and can reset. The on-chain value recorded by the escrow contract on Stellar is authoritative.
             </div>
+          )}
+          {lookedUpAddress && (
+            <p className="small" style={{ marginBottom: 12 }}>
+              <Link href={`/freelancers/${encodeURIComponent(lookedUpAddress)}`}>
+                View full freelancer profile
+              </Link>
+            </p>
           )}
           <div className="grid grid-2">
             {chainResult || chainError ? (

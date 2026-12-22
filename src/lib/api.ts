@@ -1,4 +1,5 @@
 import { site } from './site';
+import { parseContract, parseContractList, parseReputation, parseReviewList, parseStats, unwrapData } from './schemas';
 import {
   parseContract,
   parseContractList,
@@ -77,6 +78,20 @@ export interface Reputation {
   completedContracts: number;
   totalRating: number;
   averageRating: number;
+}
+
+export interface Review {
+  id?: string | number;
+  contractId?: number;
+  reviewer?: string;
+  rating: number;
+  comment?: string | null;
+  createdAt?: string;
+}
+
+export interface ReviewList {
+  reviews: Review[];
+  nextCursor: string | null;
 }
 
 export interface Stats {
@@ -380,12 +395,15 @@ export type ViewFilter = 'all' | 'client' | 'freelancer';
 export async function listContracts(opts?: {
   party?: string;
   status?: EscrowContract['status'];
+  signal?: AbortSignal;
 }): Promise<EscrowContract[]> {
   const params = new URLSearchParams();
   if (opts?.party) params.set('party', opts.party);
   if (opts?.status) params.set('status', opts.status);
   const qs = params.toString();
-  const res = await api<unknown>(`/api/v1/contracts${qs ? `?${qs}` : ''}`);
+  const res = await api<unknown>(`/api/v1/contracts${qs ? `?${qs}` : ''}`, {
+    signal: opts?.signal,
+  });
   const list = parseContractList(unwrapData(res), 'data');
   if (!list.ok) {
     throw new ApiError({
@@ -415,6 +433,32 @@ export async function getEscrowHistory(id: number | string, cursor?: string | nu
       kind: 'schema',
       message: `${parsed.path}: ${parsed.message}`,
       userMessage: `Invalid escrow history payload (${parsed.path}).`,
+    });
+  }
+  return parsed.data;
+}
+
+/**
+ * Fetch paginated written reviews for a freelancer address.
+ */
+export async function getReviews(
+  address: string,
+  cursor?: string | null,
+  init?: ApiOptions,
+): Promise<ReviewList> {
+  const params = new URLSearchParams();
+  if (cursor) params.set('cursor', cursor);
+  const qs = params.toString();
+  const res = await api<unknown>(
+    `/api/v1/reputation/${encodeURIComponent(address)}/reviews${qs ? `?${qs}` : ''}`,
+    init,
+  );
+  const parsed = parseReviewList(res, 'data');
+  if (!parsed.ok) {
+    throw new ApiError({
+      kind: 'schema',
+      message: `${parsed.path}: ${parsed.message}`,
+      userMessage: `Invalid review list (${parsed.path}).`,
     });
   }
   return parsed.data;
