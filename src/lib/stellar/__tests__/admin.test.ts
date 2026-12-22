@@ -170,3 +170,122 @@ describe('readAdmin', () => {
     expect(simulateRead2).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('readIsResolver', () => {
+  const RESOLVER_ADDRESS = 'GRESOLVERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  const OTHER_ADDRESS = 'GOTHERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function loadWithMocks({
+    simulateReadImpl,
+    scValToNativeImpl = () => true,
+  }: {
+    simulateReadImpl: (method: string, args: unknown[]) => Promise<xdr.ScVal>;
+    scValToNativeImpl?: (val: xdr.ScVal) => unknown;
+  }) {
+    const scvSymbol = vi.fn((sym: string) => ({ type: 'symbol', value: sym }));
+    const scvVec = vi.fn((items: unknown[]) => ({ type: 'vec', items }));
+
+    vi.doMock('../rpc', () => ({
+      simulateRead: vi.fn(simulateReadImpl),
+    }));
+
+    vi.doMock('@stellar/stellar-sdk', () => ({
+      Address: {
+        fromScVal: vi.fn(),
+      },
+      scValToNative: vi.fn(scValToNativeImpl),
+      xdr: {
+        ScVal: {
+          scvSymbol,
+          scvVec,
+        },
+      },
+    }));
+
+    const { readIsResolver } = await import('../admin');
+    const { simulateRead } = await import('../rpc');
+
+    return {
+      readIsResolver,
+      simulateRead: vi.mocked(simulateRead),
+      scvSymbol,
+      scvVec,
+    };
+  }
+
+  it('encodes Role::Resolver as a symbol vector and calls has_role', async () => {
+    const { readIsResolver, simulateRead, scvSymbol, scvVec } = await loadWithMocks({
+      simulateReadImpl: () => Promise.resolve(fakeScVal),
+      scValToNativeImpl: () => true,
+    });
+
+    const result = await readIsResolver(RESOLVER_ADDRESS);
+
+    expect(result).toBe(true);
+    expect(scvSymbol).toHaveBeenCalledWith('Resolver');
+    expect(scvVec).toHaveBeenCalledWith([{ type: 'symbol', value: 'Resolver' }]);
+    expect(simulateRead).toHaveBeenCalledWith('has_role', [
+      { type: 'vec', items: [{ type: 'symbol', value: 'Resolver' }] },
+      RESOLVER_ADDRESS,
+    ]);
+  });
+
+  it('caches results per address and deduplicates concurrent calls', async () => {
+    let resolveRpc!: (v: xdr.ScVal) => void;
+    const rpcPromise = new Promise<xdr.ScVal>((res) => {
+      resolveRpc = res;
+    });
+
+    const { readIsResolver, simulateRead } = await loadWithMocks({
+      simulateReadImpl: (_method, args) => {
+        if (args[1] === RESOLVER_ADDRESS) {
+          return rpcPromise;
+        }
+        return Promise.resolve({ bool: false } as unknown as xdr.ScVal);
+      },
+      scValToNativeImpl: (val) => !(val as unknown as { bool?: boolean }).bool === true,
+    });
+
+    // Concurrent calls for the same address share one RPC invocation.
+    const [a, b] = [readIsResolver(RESOLVER_ADDRESS), readIsResolver(RESOLVER_ADDRESS)];
+    expect(simulateRead).toHaveBeenCalledTimes(1);
+
+    resolveRpc(fakeScVal);
+    await expect(Promise.all([a, b])).resolves.toEqual([true, true]);
+
+    // Subsequent call for the same address hits the cache.
+    await expect(readIsResolver(RESOLVER_ADDRESS)).resolves.toBe(true);
+    expect(simulateRead).toHaveBeenCalledTimes(1);
+
+    // Different address gets its own cache entry and RPC invocation.
+    await expect(readIsResolver(OTHER_ADDRESS)).resolves.toBe(false);
+    expect(simulateRead).toHaveBeenCalledTimes(2);
+  });
+
+  it('evicts the cached entry on failure so the next call retries', async () => {
+    let attempts = 0;
+
+    const { readIsResolver, simulateRead } = await loadWithMocks({
+      simulateReadImpl: () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(new Error('transient RPC error'));
+        }
+        return Promise.resolve(fakeScVal);
+      },
+      scValToNativeImpl: () => true,
+    });
+
+    await expect(readIsResolver(RESOLVER_ADDRESS)).rejects.toThrow('transient RPC error');
+    await expect(readIsResolver(RESOLVER_ADDRESS)).resolves.toBe(true);
+    expect(simulateRead).toHaveBeenCalledTimes(2);
+  });
+});

@@ -1,13 +1,14 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { readAdmin } from './admin';
+import { readAdmin, readIsResolver } from './admin';
 import { getAddress } from './freighter';
 import { useOptionalWallet } from '@/components/wallet/WalletProvider';
 
 /**
- * true when the connected Freighter account is the contract admin (arbiter),
- * false when it is not or no wallet is connected, null while checking.
+ * true when the connected Freighter account holds the Resolver role (including
+ * the contract admin), false when it does not or no wallet is connected, null
+ * while checking.
  */
 export function useIsArbiter(): boolean | null {
   const [isArbiter, setIsArbiter] = useState<boolean | null>(null);
@@ -25,9 +26,15 @@ export function useIsArbiter(): boolean | null {
           if (active) setIsArbiter(false);
           return;
         }
-        const admin = await readAdmin();
+        let allowed: boolean;
+        try {
+          allowed = await readIsResolver(address);
+        } catch {
+          const admin = await readAdmin();
+          allowed = address === admin;
+        }
         // This client-side check is a UX gate only; the contract remains the authority.
-        if (active) setIsArbiter(address === admin);
+        if (active) setIsArbiter(allowed);
       } catch {
         if (active) setIsArbiter(false);
       }
