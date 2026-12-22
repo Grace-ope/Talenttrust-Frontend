@@ -18,6 +18,15 @@ export function contractKey(id: number | string): string {
   return `${CONTRACTS_PREFIX}/${id}`;
 }
 
+export function allowedActionsKey(id: number | string | null, address: string | null): string | null {
+  if (id == null || !address) return null;
+  return `${contractKey(id)}/actions?as=${encodeURIComponent(address)}`;
+}
+
+export function isAllowedActionsKeyForContract(key: unknown, id: number | string): boolean {
+  return typeof key === 'string' && key.startsWith(`${contractKey(id)}/actions?as=`);
+}
+
 export function isContractsListKey(key: unknown): key is ContractsListKey {
   return Array.isArray(key) && key[0] === CONTRACTS_PREFIX;
 }

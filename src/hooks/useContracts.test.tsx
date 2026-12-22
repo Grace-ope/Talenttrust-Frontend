@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EscrowContract } from '@/lib/api';
 import { SwrProvider } from '@/lib/swr';
-import { useContracts, useReputation } from './useContracts';
+import { useAllowedActions, useContracts, useReputation } from './useContracts';
 import { useEscrowMutation } from './useEscrowMutation';
 
 const fetchMock = vi.fn();
@@ -58,6 +58,17 @@ function ReputationConsumer({ address }: { address: string | null }) {
   return <div>rep: {reputation.averageRating}</div>;
 }
 
+function AllowedActionsConsumer({ id, address }: { id: number | null; address: string | null }) {
+  const { allowedActions, error } = useAllowedActions(id, address);
+  if (error) return <div>actions: error: {error.userMessage}</div>;
+  if (!allowedActions) return <div>actions: none</div>;
+  return (
+    <div>
+      actions: {allowedActions.status}:{allowedActions.actions.filter((action) => action.allowed).map((action) => action.action).join(',') || 'none'}
+    </div>
+  );
+}
+
 function MutationHarness() {
   const { run } = useEscrowMutation();
   return (
@@ -97,6 +108,55 @@ describe('SWR data layer', () => {
 
     await screen.findByText('rep: none');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keys allowed actions by escrow id and wallet address, and skips fetching without both', async () => {
+    fetchMock.mockResolvedValueOnce(ok({
+      status: 'Funded',
+      actions: [{ action: 'release', allowed: true }],
+    }));
+    render(
+      <SwrProvider value={{ provider: () => new Map() }}>
+        <AllowedActionsConsumer id={7} address="GCLIENTXXXX" />
+      </SwrProvider>,
+    );
+
+    expect(await screen.findByText('actions: Funded:release')).toBeInTheDocument();
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/contracts/7/actions?as=GCLIENTXXXX');
+
+    fetchMock.mockReset();
+    render(
+      <SwrProvider value={{ provider: () => new Map() }}>
+        <AllowedActionsConsumer id={7} address={null} />
+      </SwrProvider>,
+    );
+    await screen.findByText('actions: none');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('uses a distinct allowed-actions cache entry when the wallet address changes', async () => {
+    const cache = new Map();
+    const value = { provider: () => cache, dedupingInterval: 0 };
+    fetchMock
+      .mockResolvedValueOnce(ok({ status: 'Funded', actions: [{ action: 'release', allowed: true }] }))
+      .mockResolvedValueOnce(ok({ status: 'Funded', actions: [{ action: 'cancel', allowed: true }] }));
+
+    const { rerender } = render(
+      <SwrProvider value={value}>
+        <AllowedActionsConsumer id={7} address="GCLIENTXXXX" />
+      </SwrProvider>,
+    );
+    expect(await screen.findByText('actions: Funded:release')).toBeInTheDocument();
+
+    rerender(
+      <SwrProvider value={value}>
+        <AllowedActionsConsumer id={7} address="GOTHERXXXX" />
+      </SwrProvider>,
+    );
+    expect(await screen.findByText('actions: Funded:cancel')).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/contracts/7/actions?as=GCLIENTXXXX');
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain('/contracts/7/actions?as=GOTHERXXXX');
   });
 
   it('does not retry 4xx responses', async () => {
@@ -195,5 +255,26 @@ describe('SWR data layer', () => {
     expect(await screen.findByText(/7:Website redesign:Funded:300/)).toBeInTheDocument();
     expect(getCalls()).toHaveLength(1);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('revalidates allowed actions for the mutated escrow', async () => {
+    fetchMock
+      .mockResolvedValueOnce(ok({ status: 'Funded', actions: [{ action: 'release', allowed: true }] }))
+      .mockResolvedValueOnce(ok({ data: contract({ releasedAmount: 300 }) }))
+      .mockResolvedValueOnce(ok({ status: 'Completed', actions: [{ action: 'rate', allowed: true }] }));
+
+    render(
+      <SwrProvider value={{ provider: () => new Map(), dedupingInterval: 0 }}>
+        <AllowedActionsConsumer id={7} address="GCLIENTXXXX" />
+        <MutationHarness />
+      </SwrProvider>,
+    );
+    expect(await screen.findByText('actions: Funded:release')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'release' }));
+
+    expect(await screen.findByText('actions: Completed:rate')).toBeInTheDocument();
+    const actionGets = getCalls().filter(([url]) => String(url).includes('/contracts/7/actions?as=GCLIENTXXXX'));
+    expect(actionGets).toHaveLength(2);
   });
 });

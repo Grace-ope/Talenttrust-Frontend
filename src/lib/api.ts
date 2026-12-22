@@ -43,6 +43,21 @@ export interface Reputation {
   averageRating: number;
 }
 
+export type AllowedActionName = 'deposit' | 'release' | 'dispute' | 'resolve' | 'cancel' | 'rate';
+
+export interface AllowedAction {
+  action: AllowedActionName;
+  allowed: boolean;
+  reason?: string;
+  code?: string;
+  params?: { index?: number[]; maxDeposit?: string };
+}
+
+export interface AllowedActions {
+  status: EscrowContract['status'] | 'Expired';
+  actions: AllowedAction[];
+}
+
 export interface Stats {
   contracts: number;
   byStatus: Record<EscrowContract["status"], number>;

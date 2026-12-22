@@ -2,8 +2,9 @@
 
 import { useMemo } from 'react';
 import useSWR from 'swr';
-import { ApiError, EscrowContract, Reputation } from '@/lib/api';
-import { contractKey, contractsListKey, type ContractFilters } from '@/lib/swr';
+import { ApiError, api, EscrowContract, Reputation, AllowedActions } from '@/lib/api';
+import { parseAllowedActions, unwrapData } from '@/lib/schemas';
+import { allowedActionsKey, contractKey, contractsListKey, type ContractFilters } from '@/lib/swr';
 
 interface ContractListResponse {
   data: EscrowContract[];
@@ -46,6 +47,32 @@ export function useReputation(address: string | null) {
   const { data, error, isValidating, isLoading, mutate } = useSWR<Reputation>(key);
   return {
     reputation: data ?? null,
+    error: (error as ApiError | null) ?? null,
+    isLoading,
+    isValidating,
+    mutate,
+  };
+}
+
+export function useAllowedActions(id: number | string | null, address: string | null) {
+  const key = allowedActionsKey(id, address);
+  const { data, error, isValidating, isLoading, mutate } = useSWR<AllowedActions>(
+    key,
+    async (requestKey: string) => {
+      const raw = await api<unknown>(requestKey, { retries: 0 });
+      const parsed = parseAllowedActions(unwrapData(raw), 'data');
+      if (!parsed.ok) {
+        throw new ApiError({
+          kind: 'schema',
+          message: `${parsed.path}: ${parsed.message}`,
+          userMessage: 'The API returned an invalid allowed-actions response.',
+        });
+      }
+      return parsed.data;
+    },
+  );
+  return {
+    allowedActions: data ?? null,
     error: (error as ApiError | null) ?? null,
     isLoading,
     isValidating,

@@ -1,4 +1,4 @@
-import type { Dispute, EscrowContract, Milestone, Reputation, Stats } from './api';
+import type { AllowedAction, AllowedActions, AllowedActionName, Dispute, EscrowContract, Milestone, Reputation, Stats } from './api';
 
 export type ParseOk<T> = { ok: true; data: T };
 export type ParseErr = { ok: false; path: string; message: string };
@@ -11,6 +11,16 @@ const STATUSES = new Set([
   'Disputed',
   'Resolved',
   'Cancelled',
+]);
+
+const ALLOWED_ACTION_STATUSES = new Set<string>([...STATUSES, 'Expired']);
+const ALLOWED_ACTION_NAMES = new Set<AllowedActionName>([
+  'deposit',
+  'release',
+  'dispute',
+  'resolve',
+  'cancel',
+  'rate',
 ]);
 
 function fail(path: string, message: string): ParseErr {
@@ -211,6 +221,71 @@ export function parseStats(raw: unknown, path = 'data'): ParseResult<Stats> {
       totalReleased: totalReleased.data,
     },
   };
+}
+
+export function parseAllowedActions(raw: unknown, path = 'data'): ParseResult<AllowedActions> {
+  if (!isRecord(raw)) return fail(path, 'expected object');
+  if (typeof raw.status !== 'string' || !ALLOWED_ACTION_STATUSES.has(raw.status)) {
+    return fail(`${path}.status`, `expected known status, got ${String(raw.status)}`);
+  }
+  if (!Array.isArray(raw.actions)) return fail(`${path}.actions`, 'expected array');
+
+  const actions: AllowedAction[] = [];
+  const seen = new Set<AllowedActionName>();
+  for (let i = 0; i < raw.actions.length; i++) {
+    const actionPath = `${path}.actions[${i}]`;
+    const item = raw.actions[i];
+    if (!isRecord(item)) return fail(actionPath, 'expected object');
+    if (typeof item.action !== 'string' || !ALLOWED_ACTION_NAMES.has(item.action as AllowedActionName)) {
+      return fail(`${actionPath}.action`, `expected known action, got ${String(item.action)}`);
+    }
+    const action = item.action as AllowedActionName;
+    if (seen.has(action)) return fail(`${actionPath}.action`, `duplicate action ${action}`);
+    seen.add(action);
+
+    const allowed = bool(item.allowed, `${actionPath}.allowed`);
+    if (!allowed.ok) return allowed;
+    const parsed: AllowedAction = { action, allowed: allowed.data };
+    if (item.reason !== undefined) {
+      const reason = str(item.reason, `${actionPath}.reason`);
+      if (!reason.ok) return reason;
+      parsed.reason = reason.data;
+    }
+    if (item.code !== undefined) {
+      const code = str(item.code, `${actionPath}.code`);
+      if (!code.ok) return code;
+      parsed.code = code.data;
+    }
+    if (item.params !== undefined) {
+      if (!isRecord(item.params)) return fail(`${actionPath}.params`, 'expected object');
+      const params: NonNullable<AllowedAction['params']> = {};
+      if (item.params.index !== undefined) {
+        if (!Array.isArray(item.params.index)) return fail(`${actionPath}.params.index`, 'expected array');
+        const indexes: number[] = [];
+        for (let j = 0; j < item.params.index.length; j++) {
+          const index = finiteNumber(item.params.index[j], `${actionPath}.params.index[${j}]`);
+          if (!index.ok) return index;
+          if (!Number.isInteger(index.data) || index.data < 0) {
+            return fail(`${actionPath}.params.index[${j}]`, 'expected non-negative integer');
+          }
+          indexes.push(index.data);
+        }
+        params.index = indexes;
+      }
+      if (item.params.maxDeposit !== undefined) {
+        const maxDeposit = str(item.params.maxDeposit, `${actionPath}.params.maxDeposit`);
+        if (!maxDeposit.ok) return maxDeposit;
+        if (!/^(0|[1-9]\d*)$/.test(maxDeposit.data)) {
+          return fail(`${actionPath}.params.maxDeposit`, 'expected non-negative integer string');
+        }
+        params.maxDeposit = maxDeposit.data;
+      }
+      parsed.params = params;
+    }
+    actions.push(parsed);
+  }
+
+  return { ok: true, data: { status: raw.status as AllowedActions['status'], actions } };
 }
 
 /** Prefer unwrapping `{ data: T }` then parse `T`. */

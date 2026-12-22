@@ -3,7 +3,7 @@
 import { useCallback } from 'react';
 import { useSWRConfig } from 'swr';
 import { api, EscrowContract, unwrapContract } from '@/lib/api';
-import { contractKey, isContractsListKey, CONTRACTS_PREFIX } from '@/lib/swr';
+import { contractKey, isAllowedActionsKeyForContract, isContractsListKey, CONTRACTS_PREFIX } from '@/lib/swr';
 
 export type EscrowAction = 'create' | 'deposit' | 'release' | 'dispute' | 'cancel' | 'resolve' | 'reputation';
 
@@ -81,6 +81,9 @@ export function useEscrowMutation() {
         // The endpoint did not return the updated contract (e.g. rate returns
         // a Reputation): refresh the lists so the card reflects server state.
         await mutate((key) => isContractsListKey(key), undefined, { revalidate: true });
+      }
+      if (typeof id === 'number') {
+        await mutate((key) => isAllowedActionsKeyForContract(key, id), undefined, { revalidate: true });
       }
       return { response, contract };
     },
