@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, it, vi } from 'vitest';
 import { fireEvent, screen } from '@testing-library/react';
 import { expectNoA11yViolations } from './a11y';
 import { escrow } from './fixtures';
-import { api } from '@/lib/api';
+import { api, getStats, listReputation } from '@/lib/api';
 import { useConfirm } from '@/components/ui/ConfirmProvider';
 import Home from '@/app/page';
 import ContractsPage from '@/app/contracts/page';
 import ReputationPage from '@/app/reputation/page';
+import FreelancersPage from '@/app/freelancers/page';
+import StatsPage from '@/app/stats/page';
 import DocsPage from '@/app/docs/page';
 import NotFound from '@/app/not-found';
 import StatementPage from '@/app/contracts/[id]/statement/page';
@@ -31,7 +33,12 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/api')>();
-  return { ...actual, api: vi.fn() };
+  return {
+    ...actual,
+    api: vi.fn(),
+    getStats: vi.fn(),
+    listReputation: vi.fn(),
+  };
 });
 
 vi.mock('@/lib/stellar/freighter', () => ({
@@ -44,6 +51,8 @@ vi.mock('@/lib/stellar/events', () => ({
 }));
 
 const apiMock = vi.mocked(api);
+const getStatsMock = vi.mocked(getStats);
+const listReputationMock = vi.mocked(listReputation);
 
 function ConfirmHarness() {
   const confirm = useConfirm();
@@ -60,6 +69,15 @@ function ConfirmHarness() {
 beforeEach(() => {
   apiMock.mockReset();
   apiMock.mockResolvedValue({ data: [] });
+  getStatsMock.mockReset();
+  getStatsMock.mockResolvedValue({
+    contracts: 0,
+    byStatus: { Created: 0, Funded: 0, Completed: 0, Disputed: 0, Resolved: 0, Cancelled: 0 },
+    totalEscrowed: 0,
+    totalReleased: 0,
+  });
+  listReputationMock.mockReset();
+  listReputationMock.mockResolvedValue({ items: [], nextCursor: null });
   localStorage.clear();
   navigation.push.mockClear();
   navigation.replace.mockClear();
@@ -104,6 +122,28 @@ describe('route and dialog accessibility', () => {
 
   it('audits the reputation page', async () => {
     await expectNoA11yViolations(<ReputationPage />);
+  });
+
+  it('audits the freelancers leaderboard page', async () => {
+    listReputationMock.mockResolvedValue({
+      items: [{ address: 'GAAA', completedContracts: 4, totalRating: 18, averageRating: 4.5 }],
+      nextCursor: null,
+    });
+    await expectNoA11yViolations(<FreelancersPage />, {
+      prepare: () => screen.findByRole('table', { name: /freelancer leaderboard/i }),
+    });
+  });
+
+  it('audits the stats page', async () => {
+    getStatsMock.mockResolvedValue({
+      contracts: 2,
+      byStatus: { Created: 0, Funded: 1, Completed: 1, Disputed: 0, Resolved: 0, Cancelled: 0 },
+      totalEscrowed: 100,
+      totalReleased: 40,
+    });
+    await expectNoA11yViolations(<StatsPage />, {
+      prepare: () => screen.findByRole('table', { name: /escrow status breakdown/i }),
+    });
   });
 
   it('audits the documentation page', async () => {

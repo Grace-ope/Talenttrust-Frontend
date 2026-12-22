@@ -305,6 +305,31 @@ export function parseReputation(raw: unknown, path = 'data'): ParseResult<Reputa
   };
 }
 
+export interface ReputationPageData {
+  items: Reputation[];
+  nextCursor: string | null;
+}
+
+export function parseReputationPage(raw: unknown, path = 'data'): ParseResult<ReputationPageData> {
+  if (!isRecord(raw)) return fail(path, 'expected object');
+  if (!Array.isArray(raw.items)) return fail(`${path}.items`, 'expected array');
+  const items: Reputation[] = [];
+  for (let i = 0; i < raw.items.length; i++) {
+    const item = parseReputation(raw.items[i], `${path}.items[${i}]`);
+    if (!item.ok) return item;
+    items.push(item.data);
+  }
+  let nextCursor: string | null = null;
+  if (raw.nextCursor === undefined || raw.nextCursor === null) {
+    nextCursor = null;
+  } else {
+    const cursor = str(raw.nextCursor, `${path}.nextCursor`);
+    if (!cursor.ok) return cursor;
+    nextCursor = cursor.data;
+  }
+  return { ok: true, data: { items, nextCursor } };
+}
+
 export function parseStats(raw: unknown, path = 'data'): ParseResult<Stats> {
   if (!isRecord(raw)) return fail(path, 'expected object');
   const contracts = finiteNumber(raw.contracts, `${path}.contracts`);

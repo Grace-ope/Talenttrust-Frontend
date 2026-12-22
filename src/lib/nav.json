@@ -2,6 +2,8 @@
   { "href": "/", "label": "Home" },
   { "href": "/contracts", "label": "Escrows" },
   { "href": "/arbiter", "label": "Arbiter" },
+  { "href": "/freelancers", "label": "Freelancers" },
   { "href": "/reputation", "label": "Reputation" },
+  { "href": "/stats", "label": "Stats" },
   { "href": "/docs", "label": "Docs" }
 ]

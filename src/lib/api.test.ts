@@ -376,3 +376,44 @@ describe('getRevisions', () => {
   });
 });
 
+
+describe('listReputation and stats schema', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('listReputation builds query and returns parsed page', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: {
+        items: [{ address: 'GAAA', completedContracts: 2, totalRating: 9, averageRating: 4.5 }],
+        nextCursor: 'next-1',
+      },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { listReputation } = await import('@/lib/api');
+    const page = await listReputation({ sort: 'completed_desc', minCompleted: 3, windowDays: 30, cursor: 'c1' });
+
+    expect(page.nextCursor).toBe('next-1');
+    expect(page.items[0].address).toBe('GAAA');
+    const url = String(fetchMock.mock.calls[0][0]);
+    expect(url).toContain('/api/v1/reputation?');
+    expect(url).toContain('sort=completed_desc');
+    expect(url).toContain('minCompleted=3');
+    expect(url).toContain('windowDays=30');
+    expect(url).toContain('cursor=c1');
+  });
+
+  it('listReputation throws schema ApiError on malformed payload', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: { items: [{ address: 'GAAA' }], nextCursor: null },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+
+    const { listReputation } = await import('@/lib/api');
+    await expect(listReputation()).rejects.toMatchObject({ kind: 'schema' });
+  });
+});

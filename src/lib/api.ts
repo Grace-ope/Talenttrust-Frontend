@@ -1,4 +1,5 @@
 import { site } from './site';
+import { parseContract, parseContractList, parseReputation, parseReputationPage, parseStats, unwrapData } from './schemas';
 import { parseContract, parseContractList, parseReputation, parseReviewList, parseStats, unwrapData } from './schemas';
 import {
   parseContract,
@@ -91,6 +92,13 @@ export interface Review {
 
 export interface ReviewList {
   reviews: Review[];
+  nextCursor: string | null;
+}
+
+export type ReputationSort = 'rating_desc' | 'completed_desc' | 'recent_desc';
+
+export interface ReputationPage {
+  items: Reputation[];
   nextCursor: string | null;
 }
 
@@ -459,6 +467,35 @@ export async function getReviews(
       kind: 'schema',
       message: `${parsed.path}: ${parsed.message}`,
       userMessage: `Invalid review list (${parsed.path}).`,
+    });
+  }
+  return parsed.data;
+}
+
+export async function listReputation(opts?: {
+  sort?: ReputationSort;
+  minCompleted?: number;
+  windowDays?: number;
+  cursor?: string;
+  limit?: number;
+  since?: string;
+  signal?: AbortSignal;
+}): Promise<ReputationPage> {
+  const params = new URLSearchParams();
+  if (opts?.sort) params.set('sort', opts.sort);
+  if (opts?.minCompleted !== undefined) params.set('minCompleted', String(opts.minCompleted));
+  if (opts?.windowDays !== undefined) params.set('windowDays', String(opts.windowDays));
+  if (opts?.cursor) params.set('cursor', opts.cursor);
+  if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+  if (opts?.since) params.set('since', opts.since);
+  const qs = params.toString();
+  const res = await api<unknown>(`/api/v1/reputation${qs ? `?${qs}` : ''}`, { signal: opts?.signal });
+  const parsed = parseReputationPage(unwrapData(res), 'data');
+  if (!parsed.ok) {
+    throw new ApiError({
+      kind: 'schema',
+      message: `${parsed.path}: ${parsed.message}`,
+      userMessage: `Invalid reputation list (${parsed.path}).`,
     });
   }
   return parsed.data;
