@@ -7,6 +7,7 @@ import { MilestoneTimeline } from '@/components/milestones/MilestoneTimeline';
 import { RevisionHistory } from '@/components/escrow/RevisionHistory';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { WatchToggle } from '@/components/WatchToggle';
+import { useEscrowStream } from '@/hooks/useEscrowStream';
 import { useConfirm } from '@/components/ui/ConfirmProvider';
 import { api } from '@/lib/api';
 import { contractKey, isContractsListKey, CONTRACTS_PREFIX } from '@/lib/swr';
@@ -76,6 +77,7 @@ function OverviewLoading() {
   );
 }
 
+  const streamStatus = useEscrowStream(contract ? id : null);
 export function EscrowOverview({ id, walletAddress }: { id: number; walletAddress?: string }) {
   const router = useRouter();
 export function EscrowOverview({ id, walletAddress }: { id: number; walletAddress?: string }) {
@@ -222,8 +224,15 @@ export function EscrowOverview({ id, initialContract }: { id: number; initialCon
           <div>
             <p className="eyebrow">Escrow #{contract.id}</p>
             <h1>{contract.title}</h1>
-            <p>
+            <p className="row" style={{ gap: 8, alignItems: 'center' }}>
               <span className={`badge badge-${contract.status}`}>{contract.status}</span>
+              <span role="status" aria-live="polite" className="stream-status">
+                {streamStatus === 'live' ? (
+                  <span className="badge badge-Funded">Live</span>
+                ) : streamStatus === 'reconnecting' ? (
+                  <span className="badge badge-Disputed">Reconnecting</span>
+                ) : null}
+              </span>
             </p>
           </div>
           <div className="row">

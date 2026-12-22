@@ -1,9 +1,31 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NotificationsProvider } from '@/components/NotificationsProvider';
 import { ApiError, type EscrowContract } from '@/lib/api';
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  readyState = 0;
+  closed = false;
+  onopen: ((event: Event) => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+
+  constructor(public readonly url: string) {
+    FakeEventSource.instances.push(this);
+  }
+
+  addEventListener() {}
+  removeEventListener() {}
+  close() {
+    this.closed = true;
+    this.readyState = 2;
+  }
+}
+
+const originalEventSource = globalThis.EventSource;
 
 const hook = vi.hoisted(() => ({ useContract: vi.fn() }));
 
@@ -71,6 +93,12 @@ const renderOverview = (overrides: {
 beforeEach(() => {
   localStorage.clear();
   hook.useContract.mockReset();
+  FakeEventSource.instances = [];
+  globalThis.EventSource = FakeEventSource as unknown as typeof EventSource;
+});
+
+afterEach(() => {
+  globalThis.EventSource = originalEventSource;
 });
 
 describe('EscrowOverview', () => {
@@ -236,5 +264,31 @@ describe('EscrowOverview', () => {
     // The error should propagate (or be handled by the component)
     // We just verify the button click doesn't crash
     expect(screen.getByText('Withdraw escrow')).toBeInTheDocument();
+  });
+
+  it('announces Live and Reconnecting stream states in a polite live region', () => {
+    hook.useContract.mockReturnValue({
+      contract,
+      error: null,
+      isLoading: false,
+      isValidating: false,
+      mutate: vi.fn(),
+    });
+
+    renderOverview();
+
+    const statusRegion = screen.getByRole('status');
+    expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    expect(FakeEventSource.instances).toHaveLength(1);
+
+    act(() => {
+      FakeEventSource.instances[0].onopen?.(new Event('open'));
+    });
+    expect(statusRegion).toHaveTextContent('Live');
+
+    act(() => {
+      FakeEventSource.instances[0].onerror?.(new Event('error'));
+    });
+    expect(statusRegion).toHaveTextContent('Reconnecting');
   });
 });
