@@ -1,4 +1,5 @@
 import { site } from './site';
+import { clearAuthSession, getAuthToken } from './auth';
 import { parseContract, parseContractList, parseReputation, parseReputationPage, parseStats, unwrapData } from './schemas';
 import { parseContract, parseContractList, parseReputation, parseReviewList, parseStats, unwrapData } from './schemas';
 import {
@@ -153,6 +154,7 @@ const FRIENDLY_CODES: Record<string, string> = {
   unauthorized: 'You are not allowed to perform that action.',
   contract_locked: 'That escrow cannot be modified because it is locked.',
   forbidden: 'You are not allowed to perform that action.',
+  sign_in_required: 'Your session has expired. Please sign in again with your wallet.',
 };
 const FRIENDLY_KIND: Record<ApiErrorKind, string> = {
   network: 'We could not reach the TalentTrust API. Check your connection and try again.',
@@ -323,8 +325,19 @@ export async function apiWithMeta<T>(path: string, init: ApiOptions = {}): Promi
       if (init.body !== undefined && !headers.has('content-type')) {
         headers.set('content-type', 'application/json');
       }
+      const headers: Record<string, string> = {};
+      if (init.body !== undefined) {
+        headers['content-type'] = 'application/json';
+      }
+      if (!isGet(method)) {
+        const token = getAuthToken();
+        if (token) {
+          headers.authorization = `Bearer ${token}`;
+        }
+      }
       res = await fetch(url, {
         method,
+        headers: Object.keys(headers).length > 0 ? headers : undefined,
         headers: init.body !== undefined || init.headers !== undefined ? headers : undefined,
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
         cache: 'no-store',
@@ -346,6 +359,15 @@ export async function apiWithMeta<T>(path: string, init: ApiOptions = {}): Promi
     const data = await readBody(res);
 
     if (!res.ok) {
+      if (res.status === 401) {
+        clearAuthSession();
+        throw new ApiError({
+          kind: 'http',
+          status: 401,
+          code: 'sign_in_required',
+          message: readError(data).message || 'Authentication required (401)',
+        });
+      }
       const { code } = readError(data);
       if (attempt < maxRetries && RETRY_STATUSES.has(res.status)) {
         attempt += 1;

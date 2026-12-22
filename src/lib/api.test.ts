@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { clearAuthSession, getAuthToken, setAuthSession } from '@/lib/auth';
 import { api, ApiError, getRevisions, parseRetryAfter, unwrapContract } from '@/lib/api';
 import { parseRevisionList } from '@/lib/schemas';
 import { api, apiWithMeta, ApiError, parseRetryAfter, unwrapContract } from '@/lib/api';
@@ -258,6 +259,60 @@ describe('api client hardening', () => {
     );
 
     await expect(api('/x')).rejects.toMatchObject({ kind: 'http', status: 409, code: 'invalid_status' });
+  });
+
+  it('attaches Authorization Bearer header on non-GET requests and omits it on GET', async () => {
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    setAuthSession({
+      address: 'GTOKEN123',
+      token: 'secret-jwt',
+      tokenType: 'Bearer',
+      expiresAt,
+      expiresAtMs: Date.parse(expiresAt),
+    });
+
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ ok: true })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api('/api/v1/contracts');
+    const getInit = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(getInit.headers).toBeUndefined();
+
+    await api('/api/v1/contracts', { method: 'POST', body: { title: 'Test' } });
+    const postInit = fetchMock.mock.calls[1][1] as RequestInit;
+    expect(postInit.headers).toEqual({
+      'content-type': 'application/json',
+      authorization: 'Bearer secret-jwt',
+    });
+
+    clearAuthSession();
+  });
+
+  it('clears the token and raises a sign-in-again ApiError on 401', async () => {
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    setAuthSession({
+      address: 'GTOKEN401',
+      token: 'expired-jwt',
+      tokenType: 'Bearer',
+      expiresAt,
+      expiresAtMs: Date.parse(expiresAt),
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ error: 'unauthorized', message: 'Invalid token' }, 401)),
+    );
+
+    const err = await api('/api/v1/contracts', { method: 'POST', body: {} }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({
+      kind: 'http',
+      status: 401,
+      code: 'sign_in_required',
+    });
+    expect((err as ApiError).userMessage).toMatch(/sign in again/i);
+    expect(getAuthToken('GTOKEN401')).toBeNull();
   });
 });
 

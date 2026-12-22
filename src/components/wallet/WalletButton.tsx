@@ -12,10 +12,21 @@ export function WalletButton() {
 }
 
 function WalletButtonMenu() {
-  const { state, connect, disconnect } = useWallet();
+  const { state, connect, disconnect, isAuthenticated, isSigningIn, authError, signIn, signOut } =
+    useWallet();
   const [isOpen, setIsOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const handleSignIn = async () => {
+    await signIn();
+  };
+
+  const handleSignOut = async () => {
+    await signOut();
+    setIsOpen(false);
+    buttonRef.current?.focus();
+  };
 
   const handleCopyAddress = async () => {
     if (state.type === 'connected' || state.type === 'wrong-network' || state.type === 'network-unreadable') {
@@ -157,6 +168,38 @@ function WalletButtonMenu() {
           >
             View on stellar.expert
           </a>
+          {isAuthenticated ? (
+            <button
+              className="menu-item"
+              onClick={handleSignOut}
+              role="menuitem"
+              tabIndex={0}
+            >
+              Sign out
+            </button>
+          ) : (
+            <button
+              className="menu-item"
+              onClick={handleSignIn}
+              disabled={isSigningIn}
+              role="menuitem"
+              tabIndex={0}
+            >
+              {isSigningIn ? 'Signing in…' : 'Sign in'}
+            </button>
+          )}
+          {authError && (
+            <div
+              role="alert"
+              style={{
+                padding: '6px 12px',
+                fontSize: 12,
+                color: 'var(--danger, #dc2626)',
+              }}
+            >
+              {authError}
+            </div>
+          )}
           <button
             className="menu-item"
             onClick={handleDisconnect}
