@@ -17,6 +17,7 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/lib/stellar/reputation', () => ({
   readOnChainReputation: vi.fn(),
+  readOnChainClientReputation: vi.fn(),
 }));
 
 const mockReadOnChain = vi.mocked(readOnChainReputation);
@@ -119,6 +120,10 @@ describe('ReputationLookup', () => {
       expect.anything(),
     );
     expect(screen.getByRole('link', { name: /stellar.expert/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /view full freelancer profile/i })).toHaveAttribute(
+      'href',
+      `/freelancers/${encodeURIComponent(validAddress)}`,
+    );
   });
 
   it('shows a non-blocking notice when both succeed but differ', async () => {

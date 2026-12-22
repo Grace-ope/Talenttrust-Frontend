@@ -1,5 +1,24 @@
 import { site } from './site';
-import { parseContract, parseContractList, parseReputation, parseStats, unwrapData } from './schemas';
+import { clearAuthSession, getAuthToken } from './auth';
+import { parseContract, parseContractList, parseReputation, parseReputationPage, parseStats, unwrapData } from './schemas';
+import { parseContract, parseContractList, parseReputation, parseReviewList, parseStats, unwrapData } from './schemas';
+import {
+  parseContract,
+  parseContractList,
+  parseReputation,
+  parseRevisionList,
+  parseStats,
+  unwrapData,
+} from './schemas';
+import {
+  parseContract,
+  parseContractList,
+  parseHistory,
+  parseReputation,
+  parseStats,
+  unwrapData,
+  type ActivityEvent,
+} from './schemas';
 
 export interface Milestone {
   index: number;
@@ -36,11 +55,52 @@ export interface Dispute {
   resolvedAt?: string | null;
 }
 
+export interface RevisionMilestone {
+  index: number;
+  title: string;
+  amount: number | string;
+  released: boolean;
+}
+
+export interface ContractRevisionChange {
+  field: string;
+  from: unknown;
+  to: unknown;
+}
+
+export interface ContractRevision {
+  revision: number;
+  at: string;
+  actor?: string;
+  changes: ContractRevisionChange[];
+}
+
 export interface Reputation {
   address: string;
   completedContracts: number;
   totalRating: number;
   averageRating: number;
+}
+
+export interface Review {
+  id?: string | number;
+  contractId?: number;
+  reviewer?: string;
+  rating: number;
+  comment?: string | null;
+  createdAt?: string;
+}
+
+export interface ReviewList {
+  reviews: Review[];
+  nextCursor: string | null;
+}
+
+export type ReputationSort = 'rating_desc' | 'completed_desc' | 'recent_desc';
+
+export interface ReputationPage {
+  items: Reputation[];
+  nextCursor: string | null;
 }
 
 export type AllowedActionName = 'deposit' | 'release' | 'dispute' | 'resolve' | 'cancel' | 'rate';
@@ -65,6 +125,11 @@ export interface Stats {
   totalReleased: number;
 }
 
+export interface EscrowHistoryPage {
+  events: ActivityEvent[];
+  nextCursor: string | null;
+}
+
 export async function getStats(): Promise<Stats> {
   const res = await api<unknown>('/stats');
   const parsed = parseStats(unwrapData(res), 'data');
@@ -73,6 +138,19 @@ export async function getStats(): Promise<Stats> {
       kind: 'schema',
       message: `${parsed.path}: ${parsed.message}`,
       userMessage: `Invalid stats payload (${parsed.path}).`,
+    });
+  }
+  return parsed.data;
+}
+
+export async function getRevisions(id: number): Promise<ContractRevision[]> {
+  const res = await api<unknown>(`/api/v1/contracts/${encodeURIComponent(String(id))}/revisions`);
+  const parsed = parseRevisionList(unwrapData(res), 'data');
+  if (!parsed.ok) {
+    throw new ApiError({
+      kind: 'schema',
+      message: `${parsed.path}: ${parsed.message}`,
+      userMessage: `Invalid revision history (${parsed.path}).`,
     });
   }
   return parsed.data;
@@ -89,6 +167,9 @@ const FRIENDLY_CODES: Record<string, string> = {
   invalid_split: 'The dispute split is invalid. It must be between 0 and 100%.',
   invalid_rating: 'Ratings must be a whole number from 1 to 5.',
   unauthorized: 'You are not allowed to perform that action.',
+  contract_locked: 'That escrow cannot be modified because it is locked.',
+  forbidden: 'You are not allowed to perform that action.',
+  sign_in_required: 'Your session has expired. Please sign in again with your wallet.',
 };
 const FRIENDLY_KIND: Record<ApiErrorKind, string> = {
   network: 'We could not reach the TalentTrust API. Check your connection and try again.',
@@ -118,9 +199,21 @@ export class ApiError extends Error {
 export interface ApiOptions {
   method?: string;
   body?: unknown;
+  headers?: HeadersInit;
   signal?: AbortSignal;
   timeoutMs?: number;
   retries?: number;
+}
+
+export interface ApiResponse<T> {
+  data: T;
+  etag: string | null;
+}
+
+const responseEtags = new Map<string, string>();
+
+export function getResponseEtag(path: string): string | null {
+  return responseEtags.get(path) ?? null;
 }
 
 const DEFAULT_TIMEOUT_MS = 10000;
@@ -221,7 +314,7 @@ function isGet(method: string): boolean {
   return method.toUpperCase() === 'GET';
 }
 
-export async function api<T>(path: string, init: ApiOptions = {}): Promise<T> {
+export async function apiWithMeta<T>(path: string, init: ApiOptions = {}): Promise<ApiResponse<T>> {
   const method = init.method ?? 'GET';
   const timeoutMs = init.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxRetries = isGet(method) ? init.retries ?? MAX_RETRIES : 0;
@@ -243,9 +336,24 @@ export async function api<T>(path: string, init: ApiOptions = {}): Promise<T> {
 
     let res: Response;
     try {
+      const headers = new Headers(init.headers);
+      if (init.body !== undefined && !headers.has('content-type')) {
+        headers.set('content-type', 'application/json');
+      }
+      const headers: Record<string, string> = {};
+      if (init.body !== undefined) {
+        headers['content-type'] = 'application/json';
+      }
+      if (!isGet(method)) {
+        const token = getAuthToken();
+        if (token) {
+          headers.authorization = `Bearer ${token}`;
+        }
+      }
       res = await fetch(url, {
         method,
-        headers: init.body !== undefined ? { 'content-type': 'application/json' } : undefined,
+        headers: Object.keys(headers).length > 0 ? headers : undefined,
+        headers: init.body !== undefined || init.headers !== undefined ? headers : undefined,
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
         cache: 'no-store',
         signal,
@@ -266,6 +374,15 @@ export async function api<T>(path: string, init: ApiOptions = {}): Promise<T> {
     const data = await readBody(res);
 
     if (!res.ok) {
+      if (res.status === 401) {
+        clearAuthSession();
+        throw new ApiError({
+          kind: 'http',
+          status: 401,
+          code: 'sign_in_required',
+          message: readError(data).message || 'Authentication required (401)',
+        });
+      }
       const { code } = readError(data);
       if (attempt < maxRetries && RETRY_STATUSES.has(res.status)) {
         attempt += 1;
@@ -283,8 +400,16 @@ export async function api<T>(path: string, init: ApiOptions = {}): Promise<T> {
       });
     }
 
-    return data as T;
+    const etag = res.headers.get('etag');
+    if (etag) responseEtags.set(path, etag);
+    else responseEtags.delete(path);
+    return { data: data as T, etag };
   }
+}
+
+export async function api<T>(path: string, init: ApiOptions = {}): Promise<T> {
+  const { data } = await apiWithMeta<T>(path, init);
+  return data;
 }
 
 /** Unwrap the Reputation that the rate endpoint returns, if present. */
@@ -315,12 +440,15 @@ export type ViewFilter = 'all' | 'client' | 'freelancer';
 export async function listContracts(opts?: {
   party?: string;
   status?: EscrowContract['status'];
+  signal?: AbortSignal;
 }): Promise<EscrowContract[]> {
   const params = new URLSearchParams();
   if (opts?.party) params.set('party', opts.party);
   if (opts?.status) params.set('status', opts.status);
   const qs = params.toString();
-  const res = await api<unknown>(`/api/v1/contracts${qs ? `?${qs}` : ''}`);
+  const res = await api<unknown>(`/api/v1/contracts${qs ? `?${qs}` : ''}`, {
+    signal: opts?.signal,
+  });
   const list = parseContractList(unwrapData(res), 'data');
   if (!list.ok) {
     throw new ApiError({
@@ -330,4 +458,82 @@ export async function listContracts(opts?: {
     });
   }
   return list.data;
+}
+
+/**
+ * Fetch one page of indexed escrow activity history.
+ *
+ * Calls GET /api/v1/contracts/:id/history?cursor=<cursor>. The response is
+ * parsed with `parseHistory` and mapped to `ActivityEvent` entries so the
+ * activity timeline can merge it with live RPC events.
+ */
+export async function getEscrowHistory(id: number | string, cursor?: string | null): Promise<EscrowHistoryPage> {
+  const params = new URLSearchParams();
+  if (cursor) params.set('cursor', cursor);
+  const qs = params.toString();
+  const res = await api<unknown>(`/api/v1/contracts/${encodeURIComponent(String(id))}/history${qs ? `?${qs}` : ''}`);
+  const parsed = parseHistory(unwrapData(res), 'data');
+  if (!parsed.ok) {
+    throw new ApiError({
+      kind: 'schema',
+      message: `${parsed.path}: ${parsed.message}`,
+      userMessage: `Invalid escrow history payload (${parsed.path}).`,
+    });
+  }
+  return parsed.data;
+}
+
+/**
+ * Fetch paginated written reviews for a freelancer address.
+ */
+export async function getReviews(
+  address: string,
+  cursor?: string | null,
+  init?: ApiOptions,
+): Promise<ReviewList> {
+  const params = new URLSearchParams();
+  if (cursor) params.set('cursor', cursor);
+  const qs = params.toString();
+  const res = await api<unknown>(
+    `/api/v1/reputation/${encodeURIComponent(address)}/reviews${qs ? `?${qs}` : ''}`,
+    init,
+  );
+  const parsed = parseReviewList(res, 'data');
+  if (!parsed.ok) {
+    throw new ApiError({
+      kind: 'schema',
+      message: `${parsed.path}: ${parsed.message}`,
+      userMessage: `Invalid review list (${parsed.path}).`,
+    });
+  }
+  return parsed.data;
+}
+
+export async function listReputation(opts?: {
+  sort?: ReputationSort;
+  minCompleted?: number;
+  windowDays?: number;
+  cursor?: string;
+  limit?: number;
+  since?: string;
+  signal?: AbortSignal;
+}): Promise<ReputationPage> {
+  const params = new URLSearchParams();
+  if (opts?.sort) params.set('sort', opts.sort);
+  if (opts?.minCompleted !== undefined) params.set('minCompleted', String(opts.minCompleted));
+  if (opts?.windowDays !== undefined) params.set('windowDays', String(opts.windowDays));
+  if (opts?.cursor) params.set('cursor', opts.cursor);
+  if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+  if (opts?.since) params.set('since', opts.since);
+  const qs = params.toString();
+  const res = await api<unknown>(`/api/v1/reputation${qs ? `?${qs}` : ''}`, { signal: opts?.signal });
+  const parsed = parseReputationPage(unwrapData(res), 'data');
+  if (!parsed.ok) {
+    throw new ApiError({
+      kind: 'schema',
+      message: `${parsed.path}: ${parsed.message}`,
+      userMessage: `Invalid reputation list (${parsed.path}).`,
+    });
+  }
+  return parsed.data;
 }

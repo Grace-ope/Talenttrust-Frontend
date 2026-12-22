@@ -5,6 +5,7 @@ import useSWR from 'swr';
 import { ApiError, api, EscrowContract, Reputation, AllowedActions } from '@/lib/api';
 import { parseAllowedActions, unwrapData } from '@/lib/schemas';
 import { allowedActionsKey, contractKey, contractsListKey, type ContractFilters } from '@/lib/swr';
+import { ApiError, apiWithMeta, EscrowContract, getResponseEtag, Reputation, unwrapContract } from '@/lib/api';
 
 interface ContractListResponse {
   data: EscrowContract[];
@@ -28,13 +29,26 @@ export function useContracts(filters?: ContractFilters) {
   };
 }
 
-export function useContract(id: number | string | null) {
+export function useContract(id: number | string | null, initialContract?: EscrowContract) {
   const { data, error, isValidating, isLoading, mutate } = useSWR<
     EscrowContract | { data: EscrowContract }
-  >(id == null ? null : contractKey(id));
+  >(id == null ? null : contractKey(id), initialContract ? { fallbackData: initialContract, revalidateOnMount: false } : {});
+  >(id == null ? null : contractKey(id), async (key: string) => {
+    const response = await apiWithMeta<unknown>(key, { retries: 0 });
+    const parsed = unwrapContract(response.data);
+    if (!parsed) {
+      throw new ApiError({
+        kind: 'schema',
+        message: 'Invalid contract response.',
+        userMessage: 'Invalid contract response.',
+      });
+    }
+    return parsed;
+  });
   const contract = data && 'data' in data ? data.data : data ?? null;
   return {
     contract,
+    etag: id == null ? null : getResponseEtag(contractKey(id)),
     error: (error as ApiError | null) ?? null,
     isLoading,
     isValidating,

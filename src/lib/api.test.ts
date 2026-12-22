@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { api, ApiError, parseRetryAfter, unwrapContract } from '@/lib/api';
+import { clearAuthSession, getAuthToken, setAuthSession } from '@/lib/auth';
+import { api, ApiError, getRevisions, parseRetryAfter, unwrapContract } from '@/lib/api';
+import { parseRevisionList } from '@/lib/schemas';
+import { api, apiWithMeta, ApiError, parseRetryAfter, unwrapContract } from '@/lib/api';
 
 describe('parseRetryAfter', () => {
   it('returns null for missing or invalid values', () => {
@@ -45,6 +48,18 @@ describe('api client hardening', () => {
   it('returns parsed data on success', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ ok: true })));
     await expect(api('/x')).resolves.toEqual({ ok: true });
+  });
+
+  it('forwards custom headers and returns the response ETag', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }, 200, { ETag: '"v1"' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(apiWithMeta('/x', { method: 'PATCH', headers: { 'If-Match': '"old"' } })).resolves.toEqual({
+      data: { ok: true },
+      etag: '"v1"',
+    });
+    expect(fetchMock.mock.calls[0][1]?.method).toBe('PATCH');
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('if-match')).toBe('"old"');
   });
 
   it('maps a hung request to kind: timeout', async () => {
@@ -245,6 +260,60 @@ describe('api client hardening', () => {
 
     await expect(api('/x')).rejects.toMatchObject({ kind: 'http', status: 409, code: 'invalid_status' });
   });
+
+  it('attaches Authorization Bearer header on non-GET requests and omits it on GET', async () => {
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    setAuthSession({
+      address: 'GTOKEN123',
+      token: 'secret-jwt',
+      tokenType: 'Bearer',
+      expiresAt,
+      expiresAtMs: Date.parse(expiresAt),
+    });
+
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ ok: true })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await api('/api/v1/contracts');
+    const getInit = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(getInit.headers).toBeUndefined();
+
+    await api('/api/v1/contracts', { method: 'POST', body: { title: 'Test' } });
+    const postInit = fetchMock.mock.calls[1][1] as RequestInit;
+    expect(postInit.headers).toEqual({
+      'content-type': 'application/json',
+      authorization: 'Bearer secret-jwt',
+    });
+
+    clearAuthSession();
+  });
+
+  it('clears the token and raises a sign-in-again ApiError on 401', async () => {
+    const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    setAuthSession({
+      address: 'GTOKEN401',
+      token: 'expired-jwt',
+      tokenType: 'Bearer',
+      expiresAt,
+      expiresAtMs: Date.parse(expiresAt),
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ error: 'unauthorized', message: 'Invalid token' }, 401)),
+    );
+
+    const err = await api('/api/v1/contracts', { method: 'POST', body: {} }).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({
+      kind: 'http',
+      status: 401,
+      code: 'sign_in_required',
+    });
+    expect((err as ApiError).userMessage).toMatch(/sign in again/i);
+    expect(getAuthToken('GTOKEN401')).toBeNull();
+  });
 });
 
 describe('unwrapContract', () => {
@@ -310,3 +379,96 @@ describe('unwrapContract', () => {
   });
 });
 
+describe('parseRevisionList', () => {
+  const revision = {
+    revision: 2,
+    at: '2026-01-02T10:00:00.000Z',
+    actor: 'GCLIENT',
+    changes: [
+      { field: 'title', from: 'Old', to: 'New' },
+      {
+        field: 'milestones',
+        from: [{ index: 0, title: 'Design', amount: '100', released: false }],
+        to: [{ index: 0, title: 'Design', amount: '150', released: true }],
+      },
+    ],
+  };
+
+  it('accepts backend revisions with string amounts and an optional actor', () => {
+    expect(parseRevisionList([revision])).toEqual({ ok: true, data: [revision] });
+  });
+
+  it('rejects malformed milestone snapshots with a field path', () => {
+    const invalid = { ...revision, changes: [{ field: 'milestones', from: [{}], to: [] }] };
+    expect(parseRevisionList([invalid])).toMatchObject({
+      ok: false,
+      path: 'data[0].changes[0].from[0].index',
+    });
+  });
+});
+
+describe('getRevisions', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reads the bare array from the revisions endpoint', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify([{ revision: 2, at: '2026-01-02T10:00:00.000Z', changes: [] }]), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(getRevisions(42)).resolves.toEqual([
+      { revision: 2, at: '2026-01-02T10:00:00.000Z', changes: [] },
+    ]);
+    expect(fetchMock).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/contracts/42/revisions'),
+      expect.anything(),
+    );
+  });
+});
+
+
+describe('listReputation and stats schema', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('listReputation builds query and returns parsed page', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: {
+        items: [{ address: 'GAAA', completedContracts: 2, totalRating: 9, averageRating: 4.5 }],
+        nextCursor: 'next-1',
+      },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { listReputation } = await import('@/lib/api');
+    const page = await listReputation({ sort: 'completed_desc', minCompleted: 3, windowDays: 30, cursor: 'c1' });
+
+    expect(page.nextCursor).toBe('next-1');
+    expect(page.items[0].address).toBe('GAAA');
+    const url = String(fetchMock.mock.calls[0][0]);
+    expect(url).toContain('/api/v1/reputation?');
+    expect(url).toContain('sort=completed_desc');
+    expect(url).toContain('minCompleted=3');
+    expect(url).toContain('windowDays=30');
+    expect(url).toContain('cursor=c1');
+  });
+
+  it('listReputation throws schema ApiError on malformed payload', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      data: { items: [{ address: 'GAAA' }], nextCursor: null },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+
+    const { listReputation } = await import('@/lib/api');
+    await expect(listReputation()).rejects.toMatchObject({ kind: 'schema' });
+  });
+});

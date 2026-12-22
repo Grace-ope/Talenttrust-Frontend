@@ -1,9 +1,10 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { api, Reputation } from '@/lib/api';
-import { OnChainReputation, readOnChainReputation } from '@/lib/stellar/reputation';
+import { OnChainReputation, readOnChainReputation, readOnChainClientReputation } from '@/lib/stellar/reputation';
 import { normalizeAddress, validateAddress } from '@/lib/stellar/address';
 import { site } from '@/lib/site';
 import { addReputationLookup, loadReputationHistory } from '@/lib/reputationHistory';
@@ -48,6 +49,7 @@ export function ReputationLookup() {
   const searchParams = useSearchParams();
 
   const [address, setAddress] = useState('');
+  const [lookedUpAddress, setLookedUpAddress] = useState<string | null>(null);
   const [addressError, setAddressError] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>([]);
 
@@ -56,6 +58,8 @@ export function ReputationLookup() {
   const [apiError, setApiError] = useState<string | null>(null);
   const [chainResult, setChainResult] = useState<OnChainReputation | null>(null);
   const [chainError, setChainError] = useState<string | null>(null);
+  const [clientChainResult, setClientChainResult] = useState<OnChainReputation | null>(null);
+  const [clientChainError, setClientChainError] = useState<string | null>(null);
 
   const requestSeq = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -129,16 +133,18 @@ export function ReputationLookup() {
 
       const value = validation.value;
       setAddress(value);
+      setLookedUpAddress(value);
       syncUrl(value);
 
       const { controller, seq } = beginRequest();
       setBusy(true);
 
-      const [apiSettled, chainSettled] = await Promise.allSettled([
+      const [apiSettled, chainSettled, clientChainSettled] = await Promise.allSettled([
         api<Reputation>(`/api/v1/reputation/${encodeURIComponent(value)}`, {
           signal: controller.signal,
         }),
         abortable(readOnChainReputation(value), controller.signal),
+        abortable(readOnChainClientReputation(value), controller.signal),
       ]);
 
       // A newer lookup (or an unmount) supersedes this one entirely.
@@ -157,6 +163,13 @@ export function ReputationLookup() {
         succeeded = true;
       } else if (!isAbortError(chainSettled.reason)) {
         setChainError(errorMessage(chainSettled.reason));
+      }
+
+      if (clientChainSettled.status === 'fulfilled') {
+        setClientChainResult(clientChainSettled.value);
+        succeeded = true;
+      } else if (!isAbortError(clientChainSettled.reason)) {
+        setClientChainError(errorMessage(clientChainSettled.reason));
       }
 
       if (succeeded) recordHistory(value);
@@ -312,6 +325,13 @@ export function ReputationLookup() {
               and can reset. The on-chain value recorded by the escrow contract on Stellar is authoritative.
             </div>
           )}
+          {lookedUpAddress && (
+            <p className="small" style={{ marginBottom: 12 }}>
+              <Link href={`/freelancers/${encodeURIComponent(lookedUpAddress)}`}>
+                View full freelancer profile
+              </Link>
+            </p>
+          )}
           <div className="grid grid-2">
             {chainResult || chainError ? (
               <div className="card">
@@ -341,6 +361,14 @@ export function ReputationLookup() {
                           'onchain-average',
                         )}
                       </dl>
+                      {clientChainResult ? (
+                        <dl className="stats" style={{ marginTop: 12 }}>
+                          <dt className="muted">Client reputation</dt>
+                          <dd>
+                            <div>{statRow('Completed contracts', clientChainResult.completedContracts, 'client-contracts')} {statRow('Total rating points', clientChainResult.totalRating, 'client-total')} {statRow('Average rating', `${clientChainResult.averageRating.toFixed(2)} / 5`, 'client-average')}</div>
+                          </dd>
+                        </dl>
+                      ) : null}
                       <p className="small" style={{ marginTop: 12 }}>
                         <a
                           href={`https://stellar.expert/explorer/${site.network}/account/${encodeURIComponent(
@@ -355,7 +383,7 @@ export function ReputationLookup() {
                       </p>
                     </>
                   )
-                )}
+                }}
               </div>
             ) : null}
             {apiResult || apiError ? (

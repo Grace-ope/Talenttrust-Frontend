@@ -137,6 +137,7 @@ curl -X POST ${site.apiUrl}/api/v1/contracts/1/milestones/0/release`}</CodeBlock
                 </thead>
                 <tbody>
                   <tr><td><code>GET /api/v1/contracts</code></td><td>List escrows (filter by status or party)</td></tr>
+                  <tr><td><code>GET /api/v1/contracts/:id</code></td><td>Fetch a single escrow by ID</td></tr>
                   <tr><td><code>POST /api/v1/contracts</code></td><td>Create an escrow</td></tr>
                   <tr><td><code>POST /api/v1/contracts/:id/deposit</code></td><td>Fund an escrow</td></tr>
                   <tr><td><code>POST /api/v1/contracts/:id/milestones/:i/release</code></td><td>Release a milestone</td></tr>
@@ -145,6 +146,9 @@ curl -X POST ${site.apiUrl}/api/v1/contracts/1/milestones/0/release`}</CodeBlock
                   <tr><td><code>POST /api/v1/contracts/:id/cancel</code></td><td>Cancel and refund</td></tr>
                   <tr><td><code>POST /api/v1/contracts/:id/reputation</code></td><td>Rate the freelancer</td></tr>
                   <tr><td><code>GET /api/v1/reputation/:address</code></td><td>Reputation for an address</td></tr>
+                  <tr><td><code>GET /stats</code></td><td>Aggregate escrow counts and volume totals</td></tr>
+                  <tr><td><code>GET /api/v1/chain</code></td><td>Active network, RPC URL and contract ID</td></tr>
+                  <tr><td><code>GET /health</code></td><td>API health, version and uptime status</td></tr>
                 </tbody>
               </table>
             </div>
